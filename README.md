@@ -90,6 +90,53 @@ Los tópicos en los que la aplicación publica y suscribe datos tienen la siguie
 colombia/valle/tulua/ESP32-CC50E3B65DD/device1/out
 ```
 
+## La estampa de tiempo la pone el receptor
+
+Cada medición se guarda con el instante en que el mensaje **llega al receptor**,
+no con el instante que informe el dispositivo. La línea responsable está en
+`MqttController.processMessage`:
+
+```java
+ZonedDateTime instante = ZonedDateTime.now();
+```
+
+Es una decisión deliberada y conviene conocer sus dos caras.
+
+### Por qué el reloj del dispositivo no sirve de referencia
+
+Una ESP32 no tiene reloj con batería. Al encenderse su contador arranca en cero
+y solo queda en hora cuando un servidor NTP le contesta, lo que exige que la red
+ya esté levantada. Un dispositivo recién reiniciado, o uno en una red que
+bloquea el puerto 123, publicaría mediciones fechadas en 1970. Confiar en el
+reloj del dispositivo equivale a confiar en el reloj peor sincronizado de toda
+la flota, y ese reloj no avisa cuando está mal: entrega un número con la misma
+seguridad que si fuera correcto.
+
+El receptor, en cambio, corre en un servidor cuyo reloj mantiene el sistema
+operativo contra NTP de forma permanente.
+
+### Las variables de un mismo mensaje comparten instante
+
+El instante se calcula una sola vez por mensaje, antes de recorrer el JSON. Las
+dos mediciones de `{"temperatura":24.3,"humedad":65.1}` quedan con la misma
+estampa. Sin eso caerían en milisegundos distintos y una consulta que cruce
+temperatura con humedad tendría que emparejarlas por aproximación en lugar de
+por igualdad.
+
+### Lo que esta decisión cuesta
+
+La estampa es hora de llegada, no hora de medición. Entre una y otra median el
+tiempo de la red y el que el mensaje haya esperado en el broker. Para datos
+ambientales muestreados cada pocos minutos, esa diferencia de segundos queda
+por debajo del ruido del propio sensor.
+
+Deja de ser aceptable en un caso concreto: si el dispositivo almacena
+mediciones mientras está sin red y las envía todas juntas al reconectar, la
+hora de llegada las apilaría en un mismo instante y la serie temporal quedaría
+falseada. Un dispositivo con esa capacidad debe incluir su propia estampa en el
+payload, y el receptor debe preferirla cuando venga. El firmware de esta serie
+no almacena mediciones: publica y olvida.
+
 ## Funcionalidades Principales
 
 - **Recepción de datos**: La aplicación escucha los datos enviados por los dispositivos IoT a través de MQTT.
