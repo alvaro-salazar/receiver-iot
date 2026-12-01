@@ -94,7 +94,7 @@ class LocationServiceTests {
 
     @Test
     void testGetCoordinatesFromApi_NullLatitudeLongitude() {
-        // Simula la respuesta de la API con valores null en las claves "latt" y "longt"
+        // La API contesta sin coordenadas utiles
         Map<String, Object> apiResponse = new HashMap<>();
         apiResponse.put("latt", null);
         apiResponse.put("longt", null);
@@ -102,13 +102,36 @@ class LocationServiceTests {
         doReturn(apiResponse)
                 .when(restTemplate)
                 .getForObject(anyString(), eq(Map.class));
+        when(locationRepository.findByCityAndStateAndCountry(anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(locationRepository.save(any(Location.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        RuntimeException exception = assertThrows(RuntimeException.class, () -> {
-            locationService.getOrCreateLocation("TestCity", "TestState", "TestCountry");
-        });
+        // La ubicacion se crea igual, con coordenadas en cero: las coordenadas
+        // solo sirven para el mapa del tablero, y perder una medicion porque el
+        // geocodificador no contesto no tendria sentido.
+        Location resultado = locationService.getOrCreateLocation("TestCity", "TestState", "TestCountry");
 
-        assertFalse(exception.getMessage().contains("No se pudo obtener las coordenadas para la ciudad"),
-                "El mensaje de la excepción debe indicar que no se pudo obtener las coordenadas");
+        assertNotNull(resultado);
+        assertEquals("TestCity", resultado.getCity());
+        assertEquals(0.0, resultado.getLatitude(), "Sin coordenadas utiles, la latitud queda en cero");
+        assertEquals(0.0, resultado.getLongitude(), "Sin coordenadas utiles, la longitud queda en cero");
+    }
+
+    @Test
+    void testGetCoordinatesFromApi_ErrorHttp() {
+        // El geocodificador responde con un error, por ejemplo el 429 de su
+        // limite de peticiones por segundo
+        doThrow(new RuntimeException("429 Too Many Requests"))
+                .when(restTemplate)
+                .getForObject(anyString(), eq(Map.class));
+        when(locationRepository.findByCityAndStateAndCountry(anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(locationRepository.save(any(Location.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Location resultado = locationService.getOrCreateLocation("OtraCiudad", "OtroEstado", "OtroPais");
+
+        assertNotNull(resultado, "La ubicacion se crea aunque el geocodificador falle");
+        assertEquals(0.0, resultado.getLatitude());
     }
 
 }

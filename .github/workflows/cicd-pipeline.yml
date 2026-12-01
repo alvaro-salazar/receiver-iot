@@ -40,6 +40,10 @@ jobs:
           # de Unix (/var/run/docker.sock) y Testcontainers lo encuentra solo.
           # Apuntarlo a tcp://localhost:2375 hacia que no hallara ninguno y las
           # siete pruebas que levantan contenedor fallaran en bloque.
+          # La version de la API se fija a mano porque el cliente de Docker
+          # pide la 1.32 por omision y el demonio del runner (Docker 29) ya no
+          # acepta nada anterior a la 1.40.
+          DOCKER_API_VERSION: "1.44"
         run: mvn test jacoco:report
 
       - name: Upload Test and Coverage Results
