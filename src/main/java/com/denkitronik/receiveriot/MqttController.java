@@ -6,7 +6,7 @@ import com.denkitronik.receiveriot.entities.Measurement;
 import com.denkitronik.receiveriot.entities.Device;
 import com.denkitronik.receiveriot.entities.User;
 import com.denkitronik.receiveriot.services.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.eclipse.paho.client.mqttv3.*;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.slf4j.Logger;
