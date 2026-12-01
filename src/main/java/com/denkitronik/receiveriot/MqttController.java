@@ -150,21 +150,40 @@ public class MqttController {
      * @param topic   Tópico del mensaje
      * @param message Mensaje MQTT
      */
+    /** Niveles que tiene un tema valido: pais/region/ciudad/dispositivo/usuario/sentido. */
+    private static final int NIVELES_DEL_TEMA = 6;
+
     private void processMessage(String topic, MqttMessage message) {
         String payload = new String(message.getPayload());
         logger.info("Mensaje recibido!!: {}", payload);
 
-        // Extraer datos del tópico
-        String[] topicData = topic.split("/");        
+        // Extraer datos del topico
+        String[] topicData = topic.split("/");
+        if (topicData.length < NIVELES_DEL_TEMA) {
+            logger.warn("Tema con {} niveles en vez de {}; se descarta: {}",
+                    topicData.length, NIVELES_DEL_TEMA, topic);
+            return;
+        }
+
+        // Solo se archivan las mediciones que publica el dispositivo. Lo que
+        // viaja por el canal de entrada son ordenes dirigidas a el, y una orden
+        // no es una medicion: registrarla ensuciaria la serie de tiempo.
+        String sentido = topicData[5];
+        if (!"out".equals(sentido)) {
+            logger.debug("Mensaje del canal '{}' ignorado: {}", sentido, topic);
+            return;
+        }
+
         String country = topicData[0];
         String state = topicData[1];
         String city = topicData[2];
         String deviceId = topicData[3];
         String user = topicData[4];
 
-        // Obtener o crear el usuario y la ubicación
+        // Obtener o crear el usuario, la ubicacion y el dispositivo
         User userObj = userService.getUser(user);
         Location locationObj = locationService.getOrCreateLocation(city, state, country);
+        Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
 
         // Crear un ObjectMapper para procesar el payload JSON
         ObjectMapper objectMapper = new ObjectMapper();
@@ -173,19 +192,32 @@ public class MqttController {
             // Convertir el payload JSON a un Map
             Map<String, Object> jsonPayload = objectMapper.readValue(payload, Map.class);
 
+            // Todas las variables de un mismo mensaje se midieron a la vez, de
+            // modo que comparten instante. Asi una consulta que cruce
+            // temperatura con humedad encuentra las dos en la misma fila de
+            // tiempo en lugar de en dos milisegundos distintos.
+            ZonedDateTime instante = ZonedDateTime.now();
+
             // Iterar sobre las variables del JSON para registrar las mediciones
             for (Map.Entry<String, Object> entry : jsonPayload.entrySet()) {
                 String variable = entry.getKey();
-                float value = ((Number) entry.getValue()).floatValue();
+                Object valorCrudo = entry.getValue();
 
-                // Obtener o crear la variable de medición
+                // Una variable que no sea numerica se salta, y el resto del
+                // mensaje sigue su curso. Abortar aqui haria que un solo campo
+                // de texto tirara las mediciones que venian detras.
+                if (!(valorCrudo instanceof Number numero)) {
+                    logger.warn("La variable '{}' del tema {} no es numerica ({}); se omite",
+                            variable, topic,
+                            valorCrudo == null ? "null" : valorCrudo.getClass().getSimpleName());
+                    continue;
+                }
+
+                // Obtener o crear la variable de medicion
                 Measurement variableObj = measurementService.getOrCreateMeasurement(variable);
 
-                // Obtener o crear el dispositivo asociado al usuario y la ubicación
-                Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
-
-                // Registrar la medición en la base de datos
-                dataService.createData(value, deviceObj, variableObj, ZonedDateTime.now());
+                // Registrar la medicion en la base de datos
+                dataService.createData(numero.floatValue(), deviceObj, variableObj, instante);
             }
         } catch (Exception e) {
             // Manejo de excepciones en caso de error al procesar el JSON o almacenar datos
