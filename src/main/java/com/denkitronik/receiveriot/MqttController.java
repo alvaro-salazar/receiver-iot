@@ -20,8 +20,6 @@ import javax.net.ssl.SSLSocketFactory;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
 import javax.net.ssl.TrustManagerFactory;
@@ -47,6 +45,12 @@ public class MqttController {
     private final DeviceService deviceService;              // Servicio de sensor
     private final DataService dataService;                  // Servicio de datos (mediciones)
     private static final Logger logger = LoggerFactory.getLogger(MqttController.class);
+
+    /** Espera antes del primer reintento de conexion, en milisegundos. */
+    private static final long ESPERA_INICIAL_MS = 2_000L;
+
+    /** Tope de la espera entre reintentos, en milisegundos. */
+    private static final long ESPERA_MAXIMA_MS = 60_000L;
 
     @Value("${mqtt.broker.url}")    // Lee de application.properties el valor de mqtt.broker.url
     private String brokerUrl;
@@ -86,6 +90,7 @@ public class MqttController {
         options.setUserName(this.username);
         options.setPassword(this.password.toCharArray());
         options.setAutomaticReconnect(true);
+        options.setMaxReconnectDelay((int) ESPERA_MAXIMA_MS);
         options.setKeepAliveInterval(60);
         options.setConnectionTimeout(30);
         options.setCleanSession(false);
@@ -93,55 +98,100 @@ public class MqttController {
 
         // Crear el cliente MQTT con el ID, el broker URL y con persistencia en memoria
         client = new MqttAsyncClient(this.brokerUrl, this.generateClientId(), new MemoryPersistence());
-        MqttCallback callback = new MqttCallback() {
+        client.setCallback(new MqttCallbackExtended() {
 
-            // Metodo que se ejecuta cuando se pierde la conexión
+            /**
+             * Se ejecuta en cuanto la conexion queda establecida, tanto en la
+             * primera como en cada una de las que haga la reconexion
+             * automatica.
+             *
+             * <p>La suscripcion va aqui, y no al lado del connect, porque este
+             * es el unico punto por el que pasan todas las conexiones. Una
+             * suscripcion hecha solo durante el arranque se pierde con la
+             * primera caida: el enlace vuelve, pero nadie vuelve a pedir el
+             * topico.</p>
+             */
             @Override
-            public void connectionLost(Throwable cause) {
-                logger.error("Conexión perdida: {}", cause.getMessage());
-                logger.info("Intento de reconexion al broker MQTT...");
-                connect(options, true); // Intentar reconectar
-                logger.info("Reconectado al broker MQTT");
+            public void connectComplete(boolean reconexion, String servidor) {
+                try {
+                    client.subscribe(topic, qos);
+                    logger.info("Suscrito al tópico {} en {} ({})", topic, servidor,
+                            reconexion ? "reconexión" : "primera conexión");
+                } catch (MqttException e) {
+                    logger.error("Conectado a {} pero sin suscripción a {}: {}",
+                            servidor, topic, e.getMessage());
+                }
             }
 
-            // Metodo que se ejecuta cuando se recibe un mensaje
+            /**
+             * Se ejecuta cuando se cae una conexion ya establecida.
+             *
+             * <p>Aqui no se reconecta a mano. De eso se encarga
+             * setAutomaticReconnect, y hacerlo tambien desde aqui pondria dos
+             * reconexiones a competir sobre el mismo cliente, ademas de
+             * bloquear el hilo con el que la biblioteca avisa de los
+             * eventos.</p>
+             */
             @Override
-            public void messageArrived(String topic, MqttMessage message) throws Exception {
+            public void connectionLost(Throwable causa) {
+                // La causa puede llegar nula cuando el broker cierra limpiamente.
+                logger.warn("Conexión perdida ({}); la biblioteca reintentará sola",
+                        causa == null ? "sin causa informada" : causa.getMessage());
+            }
+
+            @Override
+            public void messageArrived(String topic, MqttMessage message) {
                 processMessage(topic, message); // Procesar el mensaje recibido
             }
 
-            // Metodo que se ejecuta cuando se completa la entrega de un mensaje
             @Override
             public void deliveryComplete(IMqttDeliveryToken token) {
-                logger.info("Entrega completa");
+                // El receptor solo se suscribe: no publica nada que entregar.
             }
-        };
-        client.setCallback(callback);  // Establecer el callback
-        this.connect(options, false); // Conectar al broker MQTT
+        });
+
+        conectarConReintentos(options);
     }
 
     /**
-     * Metodo que se encarga de conectar el cliente MQTT
+     * Conecta al broker y sigue reintentando hasta conseguirlo.
+     *
+     * <p>Hace falta un bucle propio porque <code>setAutomaticReconnect</code>
+     * solo cubre las caidas de una conexion que ya llego a establecerse: si el
+     * primer intento falla, la biblioteca devuelve el error y no vuelve a
+     * intentarlo nunca. Arrancar el receptor un segundo antes que el broker
+     * bastaba para dejarlo en pie, escuchando nada, hasta que alguien lo
+     * reiniciara a mano.</p>
+     *
+     * <p>El bucle corre en un hilo aparte para no retrasar el arranque de la
+     * aplicacion, y ese hilo es demonio para que no impida apagarla. La espera
+     * se duplica en cada intento hasta el tope, que es la misma cortesia que
+     * la biblioteca tiene con el broker al reconectar.</p>
      */
-    private void connect(MqttConnectOptions options, boolean reconnect) {
-        try {
-            if (reconnect) {
-                logger.info("Reconectando al broker MQTT: {}", this.brokerUrl);
-                if (client.isConnected()) {
-                    logger.info("El cliente aun esta en estado conectado");
-                    IMqttToken disconnectToken = this.client.disconnect();
-                    disconnectToken.waitForCompletion(10000);
-                    logger.info("Desconexion exitosa");
+    private void conectarConReintentos(MqttConnectOptions options) {
+        Thread hilo = new Thread(() -> {
+            long espera = ESPERA_INICIAL_MS;
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    logger.info("Conectando al broker MQTT: {}", this.brokerUrl);
+                    client.connect(options).waitForCompletion();
+                    // El aviso de exito y la suscripcion los da connectComplete.
+                    return;
+                } catch (MqttException e) {
+                    logger.error("No se pudo conectar a {} ({}); se reintenta en {} s",
+                            this.brokerUrl, e.getMessage(), espera / 1000);
+                    try {
+                        Thread.sleep(espera);
+                    } catch (InterruptedException interrumpido) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    espera = Math.min(espera * 2, ESPERA_MAXIMA_MS);
                 }
             }
-            logger.info("Conectando al broker MQTT: {}", this.brokerUrl);
-            client.connect(options).waitForCompletion();
-            logger.info("Conexión exitosa");
-            client.subscribe(this.topic, this.qos);
-            logger.info("Suscrito al tópico: {}", this.topic);
-        } catch (MqttException e) {
-            logger.error("Error al conectar: {}", e.getMessage());
-        }
+        }, "mqtt-conexion");
+        hilo.setDaemon(true);
+        hilo.start();
     }
 
     /**
@@ -259,18 +309,30 @@ public class MqttController {
     }
 
     /**
-     * Metodo que se encarga de generar un ID de cliente único MQTT
+     * Genera el identificador con el que el cliente se presenta al broker.
      *
-     * @return ID de cliente único
+     * <p>Ese identificador tiene que ser <strong>el mismo entre arranques</strong>.
+     * Con <code>cleanSession(false)</code> el broker guarda la suscripcion y
+     * encola lo que llegue mientras el receptor esta caido, pero solo se lo
+     * entrega a un cliente que vuelva diciendo el mismo nombre. Uno nuevo en
+     * cada arranque hace que el broker vea un cliente distinto, deje la sesion
+     * anterior colgando y no entregue a nadie lo que tenia guardado.</p>
+     *
+     * <p>Antes se le anadia la hora del arranque, y tambien el nombre del
+     * equipo. Ninguna de las dos sirve: la hora cambia siempre, y el nombre del
+     * equipo cambia tambien en cuanto el receptor corre dentro de un
+     * contenedor, porque ahi el nombre es el identificador del contenedor, que
+     * es nuevo en cada <code>docker run</code>.</p>
+     *
+     * <p>Queda, entonces, el valor de <code>mqtt.client.id</code> tal cual. A
+     * cambio, quien levante dos receptores contra el mismo broker tiene que
+     * darle a cada uno el suyo. Esa colision se nota en el acto, porque el
+     * broker echa al primero cuando el segundo se presenta con su nombre; la
+     * perdida silenciosa de la sesion no se notaba nunca.</p>
+     *
+     * @return identificador estable del cliente
      */
     public String generateClientId() {
-        String hostname = "unknown";
-        try {
-            hostname = InetAddress.getLocalHost().getHostName();
-        } catch (UnknownHostException e) {
-            logger.error("Error al obtener el nombre del host: {}", e.getMessage());
-        }
-        long timestamp = System.currentTimeMillis();
-        return this.clientId + "-" + hostname + "-" + timestamp;
+        return this.clientId;
     }
 }
