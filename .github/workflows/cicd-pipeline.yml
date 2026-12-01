@@ -61,6 +61,9 @@ jobs:
           reporter: java-junit
 
       - name: Upload Coverage to SonarCloud
+        # El informe de cobertura es informativo: si SonarCloud no responde o
+        # falta el plugin, no hay razon para impedir que se publique la imagen.
+        continue-on-error: true
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: mvn sonar:sonar -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }} -Dsonar.organization=${{ secrets.SONAR_ORG_KEY }} -Dsonar.host.url=https://sonarcloud.io -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
