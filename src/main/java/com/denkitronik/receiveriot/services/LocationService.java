@@ -21,9 +21,9 @@ public class LocationService {
     private final LocationRepository locationRepository;
     private final RestTemplate restTemplate;
 
-    public LocationService(LocationRepository locationRepository) {
+    public LocationService(LocationRepository locationRepository, RestTemplate restTemplate) {
         this.locationRepository = locationRepository;
-        this.restTemplate = new RestTemplate();
+        this.restTemplate = restTemplate;
     }
 
     public Location getOrCreateLocation(String city, String state, String country) {
@@ -51,7 +51,7 @@ public class LocationService {
      * despues.</p>
      */
     private Map<String, Double> getCoordinatesFromApi(String city, String state, String country) {
-        String url = UriComponentsBuilder.fromHttpUrl(GEOCODER)
+        String url = UriComponentsBuilder.fromUriString(GEOCODER)
                 .pathSegment(city, state, country)
                 .queryParam("json", "1")
                 .toUriString();
