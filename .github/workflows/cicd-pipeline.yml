@@ -70,12 +70,11 @@ jobs:
 
   # Publica la imagen que el codelab manda descargar.
   #
-  # Dos condiciones, y cada una viene de un susto:
-  #
-  # La etiqueta es ":latest" y el disparador era "[push, pull_request]", de modo
-  # que un empujon a cualquier rama sobrescribia la imagen que los estudiantes
-  # descargan. El 1 de diciembre de 2026 una rama de trabajo se publico asi como
-  # :latest sin que nadie lo pidiera. Ahora solo publica main.
+  # Quien publica, y cuando: solo un empujon a main o una etiqueta de version.
+  # La etiqueta de la imagen es ":latest" y el disparador era
+  # "[push, pull_request]", de modo que un empujon a cualquier rama sobrescribia
+  # la imagen que los estudiantes descargan. El 1 de diciembre de 2026 una rama
+  # de trabajo se publico asi como :latest sin que nadie lo pidiera.
   #
   # Y el usuario de Docker Hub se sube a variable de entorno del trabajo porque
   # el contexto secrets no se puede consultar en un if; env si. Con eso, una
@@ -85,9 +84,13 @@ jobs:
   build-and-publish:
     needs: test
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' ||
+       startsWith(github.ref, 'refs/tags/v'))
     env:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      IMAGEN: alvarosalazar/receiver-iot
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -108,8 +111,34 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
+      # Tres etiquetas por publicacion, y cada una resuelve un problema distinto:
+      #
+      #   sha-<siete>  identifica sin ambiguedad la version que se publico, y es
+      #                la unica que nunca se reescribe. Sirve para averiguar que
+      #                codigo esta corriendo en una maquina cualquiera.
+      #   vX.Y.Z       solo cuando se publica una etiqueta del repositorio. Es la
+      #                que un codelab puede fijar: lo que probo quien lo escribio
+      #                es lo que descarga quien lo sigue, aunque main haya
+      #                avanzado entre medias.
+      #   latest       la ultima de main. Comoda para probar, pero cambia bajo
+      #                los pies: no deberia fijarla ningun material.
+      - name: Decidir las etiquetas de la imagen
+        id: etiquetas
+        run: |
+          corto="${GITHUB_SHA::7}"
+          lista="$IMAGEN:sha-$corto"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            lista="$IMAGEN:${GITHUB_REF#refs/tags/},$lista"
+          fi
+          lista="$lista,$IMAGEN:latest"
+          echo "lista=$lista" >> "$GITHUB_OUTPUT"
+          echo "Se publicará como: $lista"
+
       - name: Build and Push Docker Image
         if: env.DOCKER_USERNAME != ''
         run: |
-          docker build -t alvarosalazar/receiver-iot:latest .
-          docker push alvarosalazar/receiver-iot:latest
+          IFS=',' read -ra etiquetas <<< "${{ steps.etiquetas.outputs.lista }}"
+          argumentos=()
+          for e in "${etiquetas[@]}"; do argumentos+=(-t "$e"); done
+          docker build "${argumentos[@]}" .
+          for e in "${etiquetas[@]}"; do docker push "$e"; done
