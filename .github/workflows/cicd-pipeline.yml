@@ -36,7 +36,10 @@ jobs:
       - name: Run Tests with Testcontainers and Generate Coverage Report
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true" # Opcional: deshabilita Ryuk si es necesario
-          DOCKER_HOST: tcp://localhost:2375
+          # Sin DOCKER_HOST: el runner de GitHub expone el demonio por el socket
+          # de Unix (/var/run/docker.sock) y Testcontainers lo encuentra solo.
+          # Apuntarlo a tcp://localhost:2375 hacia que no hallara ninguno y las
+          # siete pruebas que levantan contenedor fallaran en bloque.
         run: mvn test jacoco:report
 
       - name: Upload Test and Coverage Results
