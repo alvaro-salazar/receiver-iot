@@ -31,6 +31,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.ZonedDateTime;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Clase que se encarga de recibir y procesar los mensajes MQTT
@@ -203,7 +204,24 @@ public class MqttController {
     /** Niveles que tiene un tema valido: pais/region/ciudad/dispositivo/usuario/sentido. */
     private static final int NIVELES_DEL_TEMA = 6;
 
-    private void processMessage(String topic, MqttMessage message) {
+    /**
+     * Campos que el dispositivo publica para describirse a si mismo y no para medir
+     * el ambiente. No son mediciones, de modo que no les corresponde una fila en la
+     * tabla de datos y verlos en el mensaje no es motivo de aviso.
+     *
+     * El firmware firmado publica la version con cada medicion, y no en un mensaje
+     * aparte, porque la lista de accesos del broker deja a cada dispositivo publicar
+     * en un solo topico: no hay donde poner un canal de estado. Sin esta lista, el
+     * registro sacaba un WARN por cada mensaje, varias veces por minuto, por algo
+     * que el firmware hace a proposito.
+     *
+     * Saltarse el campo sigue decidiendose por el tipo del valor y no por su nombre,
+     * que es lo robusto. Esta lista decide solo el nivel con el que se registra: un
+     * campo de texto que nadie espera si merece un aviso.
+     */
+    private static final Set<String> CAMPOS_DESCRIPTIVOS = Set.of("version");
+
+    void processMessage(String topic, MqttMessage message) {
         String payload = new String(message.getPayload());
         logger.info("Mensaje recibido!!: {}", payload);
 
@@ -257,9 +275,14 @@ public class MqttController {
                 // mensaje sigue su curso. Abortar aqui haria que un solo campo
                 // de texto tirara las mediciones que venian detras.
                 if (!(valorCrudo instanceof Number numero)) {
-                    logger.warn("La variable '{}' del tema {} no es numerica ({}); se omite",
-                            variable, topic,
-                            valorCrudo == null ? "null" : valorCrudo.getClass().getSimpleName());
+                    if (CAMPOS_DESCRIPTIVOS.contains(variable)) {
+                        logger.debug("El campo '{}' describe al dispositivo y no es una medicion; se omite",
+                                variable);
+                    } else {
+                        logger.warn("La variable '{}' del tema {} no es numerica ({}); se omite",
+                                variable, topic,
+                                valorCrudo == null ? "null" : valorCrudo.getClass().getSimpleName());
+                    }
                     continue;
                 }
 
