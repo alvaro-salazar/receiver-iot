@@ -162,11 +162,18 @@
                 resuelva desde el propio proyecto: Maven consulta primero los
                 plugins declarados en el POM. Y de paso la version queda fijada en
                 vez de resolverse a la ultima publicada en cada ejecucion.
+
+                La version es la 4.0.0.4121 a proposito: es exactamente la que
+                resolvia el prefijo corto cuando el paso estaba en verde, porque es
+                la ultima publicada bajo org.codehaus.mojo. Las 5.x arrancan
+                pidiendo un JRE a api.sonarcloud.io antes de analizar nada, y con
+                el token actual esa peticion responde 403. Subir de rama mayor es
+                un cambio aparte, y pide revisar el token primero.
             -->
             <plugin>
                 <groupId>org.sonarsource.scanner.maven</groupId>
                 <artifactId>sonar-maven-plugin</artifactId>
-                <version>5.9.0.7382</version>
+                <version>4.0.0.4121</version>
             </plugin>
         </plugins>
     </build>
