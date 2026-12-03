@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.RestTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -65,6 +66,24 @@ class LocationServiceTests {
         when(locationRepository.findByCityAndStateAndCountry("TestCity", "TestState", "TestCountry"))
                 .thenReturn(Optional.empty());
         when(locationRepository.save(any(Location.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // LocationService construye su propio RestTemplate con new dentro del
+        // constructor, de modo que el @SpyBean de arriba no llegaba a usarse nunca:
+        // estas pruebas llamaban de verdad a geocode.xyz. El servicio respondia
+        // 429 cuando la suite corria dos veces seguidas, y la prueba fallaba por
+        // algo que no tiene que ver con lo que mide.
+        //
+        // El arreglo de fondo es recibir el RestTemplate por constructor. Mientras
+        // eso llegue, se mete el espia en el campo para que las peticiones no
+        // salgan de la maquina.
+        ReflectionTestUtils.setField(locationService, "restTemplate", restTemplate);
+
+        // Respuesta de referencia de geocode.xyz: las coordenadas llegan como
+        // texto, no como numeros. Cada prueba que necesite otra la sustituye.
+        Map<String, Object> respuesta = new HashMap<>();
+        respuesta.put("latt", "6.25184");
+        respuesta.put("longt", "-75.56359");
+        doReturn(respuesta).when(restTemplate).getForObject(anyString(), eq(Map.class));
     }
 
     @Test
