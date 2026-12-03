@@ -21,11 +21,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      # El escaner de SonarCloud dejo de aceptar Java 17: responde
+      #   "Java 17 is not supported. Please upgrade to Java 21 or newer"
+      # El proyecto sigue compilando para Java 17, porque eso lo fija
+      # <java.version> en el pom y no la version del JDK del runner. Esto
+      # solo cambia el JDK con el que corren Maven y el escaner.
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'adopt'
+          java-version: '21'
+          distribution: 'temurin'
 
       - name: Cache Maven dependencies
         uses: actions/cache@v4
