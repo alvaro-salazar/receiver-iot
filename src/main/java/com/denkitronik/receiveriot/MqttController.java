@@ -48,6 +48,9 @@ public class MqttController {
     private final DataService dataService;                  // Servicio de datos (mediciones)
     private static final Logger logger = LoggerFactory.getLogger(MqttController.class);
 
+    /** Niveles que tiene un tema de la flota: pais/region/ciudad/equipo/usuario/sentido. */
+    private static final int NIVELES_DEL_TEMA = 6;
+
     @Value("${mqtt.broker.url}")    // Lee de application.properties el valor de mqtt.broker.url
     private String brokerUrl;
     @Value("${mqtt.client.id}")     // Lee de application.properties el valor de mqtt.client.id
@@ -154,17 +157,46 @@ public class MqttController {
         String payload = new String(message.getPayload());
         logger.info("Mensaje recibido!!: {}", payload);
 
-        // Extraer datos del tópico
-        String[] topicData = topic.split("/");        
+        // Extraer datos del tópico.
+        //
+        // La comprobacion del numero de niveles va antes de tocar el arreglo. Sin
+        // ella, un tema mas corto lanza ArrayIndexOutOfBoundsException desde dentro
+        // del hilo de la biblioteca, donde no hay quien la atrape, y el mensaje se
+        // pierde con un rastro ilegible.
+        String[] topicData = topic.split("/");
+        if (topicData.length < NIVELES_DEL_TEMA) {
+            logger.warn("Tema con {} niveles en vez de {}; se descarta: {}",
+                        topicData.length, NIVELES_DEL_TEMA, topic);
+            return;
+        }
+
         String country = topicData[0];
         String state = topicData[1];
         String city = topicData[2];
         String deviceId = topicData[3];
         String user = topicData[4];
+        String sentido = topicData[5];
 
-        // Obtener o crear el usuario y la ubicación
+        // Esta guarda parece redundante, porque la suscripcion ya filtra por "out",
+        // y no lo es: es lo que impide que un cambio de configuracion hecho meses
+        // despues empiece a archivar ordenes como si fueran mediciones.
+        if (!"out".equals(sentido)) {
+            logger.debug("Mensaje del canal '{}' ignorado: {}", sentido, topic);
+            return;
+        }
+
+        // Obtener o crear el usuario, la ubicación y el dispositivo. El dispositivo
+        // se busca una sola vez y no una por variable: antes estaba dentro del bucle
+        // y cada medicion del mismo mensaje repetia la consulta.
         User userObj = userService.getUser(user);
         Location locationObj = locationService.getOrCreateLocation(city, state, country);
+        Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
+
+        // Todas las variables del mensaje comparten instante. Se midieron a la vez,
+        // de modo que deben guardarse con la misma hora: con un now() por variable,
+        // una consulta que cruce temperatura con humedad no las encontraria en la
+        // misma fila de tiempo y en Grafana saldrian como series que no coinciden.
+        ZonedDateTime instante = ZonedDateTime.now();
 
         // Crear un ObjectMapper para procesar el payload JSON
         ObjectMapper objectMapper = new ObjectMapper();
@@ -192,11 +224,8 @@ public class MqttController {
                     // Obtener o crear la variable de medición
                     Measurement variableObj = measurementService.getOrCreateMeasurement(variable);
 
-                    // Obtener o crear el dispositivo asociado al usuario y la ubicación
-                    Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
-
                     // Registrar la medición en la base de datos
-                    dataService.createData(value, deviceObj, variableObj, ZonedDateTime.now());
+                    dataService.createData(value, deviceObj, variableObj, instante);
                 } catch (Exception e) {
                     logger.error("Error al registrar la medicion {}: {}", variable, e.getMessage());
                 }

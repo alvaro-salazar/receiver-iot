@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.ZonedDateTime;
 import java.util.List;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Pruebas del procesado del mensaje MQTT.
@@ -82,7 +83,11 @@ class MqttControllerTests {
     }
 
     private void recibir(String payload) {
-        controller.processMessage(TOPIC, new MqttMessage(payload.getBytes()));
+        recibirDe(TOPIC, payload);
+    }
+
+    private void recibirDe(String tema, String payload) {
+        controller.processMessage(tema, new MqttMessage(payload.getBytes()));
     }
 
     @Test
@@ -186,5 +191,57 @@ class MqttControllerTests {
         verify(measurementService).getOrCreateMeasurement("humedad");
         verify(dataService, times(1))
                 .createData(anyFloat(), any(Device.class), any(Measurement.class), any(ZonedDateTime.class));
+    }
+
+    /**
+     * Las variables de un mensaje se midieron a la vez. Con un now() por variable,
+     * una consulta que cruce temperatura con humedad no las encuentra en la misma
+     * fila de tiempo y en Grafana salen como series que no coinciden.
+     */
+    @Test
+    void todas_las_mediciones_de_un_mensaje_comparten_instante() {
+        recibir("{\"temperatura\": 30.5, \"humedad\": 47.1}");
+
+        ArgumentCaptor<ZonedDateTime> instantes = ArgumentCaptor.forClass(ZonedDateTime.class);
+        verify(dataService, times(2))
+                .createData(anyFloat(), any(Device.class), any(Measurement.class), instantes.capture());
+
+        assertEquals(instantes.getAllValues().get(0), instantes.getAllValues().get(1),
+                     "las dos mediciones del mismo mensaje deben llevar la misma hora");
+    }
+
+    /**
+     * El dispositivo se busca una vez por mensaje, no una por variable.
+     */
+    @Test
+    void el_dispositivo_se_busca_una_sola_vez_por_mensaje() {
+        recibir("{\"temperatura\": 30.5, \"humedad\": 47.1, \"presion\": 1013.2}");
+
+        verify(deviceService, times(1))
+                .getOrCreateDevice(anyString(), any(User.class), any(Location.class));
+    }
+
+    /**
+     * Un tema con menos niveles de los esperados lanzaba
+     * ArrayIndexOutOfBoundsException desde el hilo de la biblioteca MQTT, donde no
+     * hay quien la atrape.
+     */
+    @Test
+    void un_tema_demasiado_corto_se_descarta_sin_lanzar() {
+        assertDoesNotThrow(() -> recibirDe("co/valle/tulua", "{\"temperatura\": 30.5}"));
+
+        verifyNoInteractions(dataService);
+    }
+
+    /**
+     * La suscripcion ya filtra por "out", de modo que esta guarda es la que protege
+     * de un cambio de configuracion posterior: una orden no es una medicion.
+     */
+    @Test
+    void un_mensaje_del_canal_de_entrada_no_se_archiva() {
+        assertDoesNotThrow(() -> recibirDe("co/valle/tulua/ESP32-DE-PRUEBA/sensor_01/in",
+                                           "{\"consigna\": 25.0}"));
+
+        verifyNoInteractions(dataService);
     }
 }
