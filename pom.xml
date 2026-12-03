@@ -148,6 +148,26 @@
                     <reportsDirectory>${project.build.directory}/surefire-reports</reportsDirectory>
                 </configuration>
             </plugin>
+
+            <!--
+                El flujo de trabajo invoca "mvn sonar:sonar". Ese prefijo corto lo
+                resolvia Maven buscando el plugin en org.codehaus.mojo, donde el
+                plugin de Sonar vivio hace anos. Maven Central dejo de publicar el
+                prefijo en el indice de ese grupo, de modo que el paso empezo a
+                fallar sin que cambiara nada del proyecto:
+
+                  No plugin found for prefix 'sonar' in the current project
+
+                Declararlo aqui, con su grupo y su version, hace que el prefijo se
+                resuelva desde el propio proyecto: Maven consulta primero los
+                plugins declarados en el POM. Y de paso la version queda fijada en
+                vez de resolverse a la ultima publicada en cada ejecucion.
+            -->
+            <plugin>
+                <groupId>org.sonarsource.scanner.maven</groupId>
+                <artifactId>sonar-maven-plugin</artifactId>
+                <version>5.9.0.7382</version>
+            </plugin>
         </plugins>
     </build>
 
