@@ -150,7 +150,7 @@ public class MqttController {
      * @param topic   Tópico del mensaje
      * @param message Mensaje MQTT
      */
-    private void processMessage(String topic, MqttMessage message) {
+    void processMessage(String topic, MqttMessage message) {
         String payload = new String(message.getPayload());
         logger.info("Mensaje recibido!!: {}", payload);
 
@@ -173,24 +173,64 @@ public class MqttController {
             // Convertir el payload JSON a un Map
             Map<String, Object> jsonPayload = objectMapper.readValue(payload, Map.class);
 
-            // Iterar sobre las variables del JSON para registrar las mediciones
+            // Iterar sobre los campos del JSON para registrar las mediciones.
+            //
+            // Cada campo se registra por separado. Antes el bucle entero estaba
+            // dentro de un solo try, de modo que un campo con un problema se
+            // llevaba por delante los que venian detras; ahora el fallo de uno
+            // no afecta al resto.
             for (Map.Entry<String, Object> entry : jsonPayload.entrySet()) {
                 String variable = entry.getKey();
-                float value = ((Number) entry.getValue()).floatValue();
+                Float value = comoMedicion(entry.getValue());
 
-                // Obtener o crear la variable de medición
-                Measurement variableObj = measurementService.getOrCreateMeasurement(variable);
+                if (value == null) {
+                    logger.debug("El campo {} no es una medicion numerica; no se registra", variable);
+                    continue;
+                }
 
-                // Obtener o crear el dispositivo asociado al usuario y la ubicación
-                Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
+                try {
+                    // Obtener o crear la variable de medición
+                    Measurement variableObj = measurementService.getOrCreateMeasurement(variable);
 
-                // Registrar la medición en la base de datos
-                dataService.createData(value, deviceObj, variableObj, ZonedDateTime.now());
+                    // Obtener o crear el dispositivo asociado al usuario y la ubicación
+                    Device deviceObj = deviceService.getOrCreateDevice(deviceId, userObj, locationObj);
+
+                    // Registrar la medición en la base de datos
+                    dataService.createData(value, deviceObj, variableObj, ZonedDateTime.now());
+                } catch (Exception e) {
+                    logger.error("Error al registrar la medicion {}: {}", variable, e.getMessage());
+                }
             }
         } catch (Exception e) {
-            // Manejo de excepciones en caso de error al procesar el JSON o almacenar datos
+            // El payload no era un JSON que se pueda leer como un mapa de campos.
             logger.error("Error al procesar el payload JSON: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Devuelve el valor de un campo del JSON como numero, o null si ese campo no es
+     * una medicion.
+     *
+     * El dispositivo publica, junto a las mediciones, campos que lo describen a el y
+     * no al ambiente: la version del firmware es el primero de ellos. Esos campos no
+     * son numeros y no tienen fila en la tabla de datos.
+     *
+     * La comprobacion es por tipo y no por nombre, de modo que no hace falta mantener
+     * una lista de campos a ignorar: cualquier campo que se agregue en el futuro al
+     * mensaje queda fuera salvo que sea un numero.
+     *
+     * Un numero escrito entre comillas en el JSON tampoco se acepta, y es a proposito.
+     * Una version como "1.1" se convertiria en el numero 1.1 y acabaria guardada como
+     * si fuera una medicion llamada version.
+     *
+     * @param valor El valor de un campo del JSON, tal como lo entrego Jackson
+     * @return El valor como float, o null si el campo no es una medicion
+     */
+    private static Float comoMedicion(Object valor) {
+        if (valor instanceof Number numero) {
+            return numero.floatValue();
+        }
+        return null;
     }
 
     /**
